@@ -1,0 +1,12 @@
+Text_encoder/model_best/
+
+*.bin
+*.pt
+*.pth
+*.ckpt
+
+wandb/
+runs/
+logs/
+__pycache__/
+.ipynb_checkpoints/
