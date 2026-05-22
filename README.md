@@ -47,7 +47,6 @@ AMCF/
 │   ├── base_model.py
 │   └── __init__.py
 ├── DQPSA_tri_dataset.py           # Multimodal dataset  (for MASC)
-├── DQPSA_tri_dataset.py           # Tri-modal dataset (for MASC)
 ├── DQPSA_dataset.py               # Bi-modal dataset (for MATE)
 ├── MASC_finetune_trimodal.py      # MASC training script
 ├── MATE_finetune.py               # MATE training script
