@@ -1,195 +1,162 @@
-"""
-HuBERT音频编码器模块
-加载预训练的HuBERT模型并提取音频特征
-"""
-
+import os
 import torch
-import torch.nn as nn
-from transformers import HubertModel, HubertConfig
-from typing import Optional
+import librosa
+import numpy as np
+from tqdm import tqdm
+import pickle
+import argparse
 
 
-class HuBERTEncoder(nn.Module):
+def load_audio_librosa(audio_path, target_sample_rate=16000):
     """
-    HuBERT音频编码器
-    使用预训练的HuBERT模型提取音频特征
-    """
-
-    def __init__(
-        self,
-        model_name='facebook/hubert-large',
-        freeze_layers=True,
-        use_projection=True,
-        projection_dim=768
-    ):
-        """
-        Args:
-            model_name: HuBERT模型名称
-            freeze_layers: 是否冻结预训练层
-            use_projection: 是否使用投影层将特征映射到目标维度
-            projection_dim: 投影层输出维度
-        """
-        super().__init__()
-
-        # 加载预训练HuBERT模型
-        print(f"Loading HuBERT model: {model_name}")
-        self.hubert = HubertModel.from_pretrained(model_name)
-        self.hidden_size = self.hubert.config.hidden_size
-        print(f"HuBERT hidden size: {self.hidden_size}")
-
-        # 冻结预训练层
-        if freeze_layers:
-            print("Freezing HuBERT layers")
-            for param in self.hubert.parameters():
-                param.requires_grad = False
-
-        # 投影层：将HuBERT特征映射到目标维度
-        self.use_projection = use_projection
-        if use_projection:
-            self.projection = nn.Linear(self.hidden_size, projection_dim)
-            self.output_dim = projection_dim
-        else:
-            self.output_dim = self.hidden_size
-
-    def forward(
-        self,
-        audio_features,
-        attention_mask=None,
-        return_dict=True
-    ):
-        """
-        前向传播
-
-        Args:
-            audio_features: 音频特征 [batch_size, sequence_length, hidden_size]
-                           或者原始音频波形 [batch_size, audio_samples]
-            attention_mask: 注意力掩码
-            return_dict: 是否返回字典格式
-
-        Returns:
-            如果输入是预提取的特征: 直接返回投影后的特征
-            如果输入是原始音频: 通过HuBERT提取特征后返回
-        """
-        # 如果输入是预提取的特征（维度较小），直接返回
-        if audio_features.shape[-1] == self.output_dim:
-            # 已经是目标维度，直接返回
-            if return_dict:
-                return {
-                    'last_hidden_state': audio_features,
-                    'audio_embeds': audio_features.mean(dim=1)  # 池化
-                }
-            return audio_features
-
-        # 如果输入是原始音频特征（HuBERT维度），进行投影
-        if self.use_projection:
-            audio_features = self.projection(audio_features)
-
-        if return_dict:
-            return {
-                'last_hidden_state': audio_features,
-                'audio_embeds': audio_features.mean(dim=1)  # 池化
-            }
-
-        return audio_features
-
-    def extract_features(self, audio_values, attention_mask=None):
-        """
-        从原始音频波形提取特征
-
-        Args:
-            audio_values: 原始音频波形 [batch_size, audio_samples]
-            attention_mask: 注意力掩码
-
-        Returns:
-            features: 提取的音频特征 [batch_size, sequence_length, hidden_size]
-        """
-        outputs = self.hubert(
-            audio_values,
-            attention_mask=attention_mask,
-            output_hidden_states=True
-        )
-
-        # 使用最后一层隐藏状态
-        features = outputs.last_hidden_state
-
-        # 如果需要投影
-        if self.use_projection:
-            features = self.projection(features)
-
-        return features
-
-
-class HuBERTFeatureExtractor(nn.Module):
-    """
-    HuBERT特征提取器
-    用于从原始音频提取特征，可以集成到模型中进行端到端训练
-    """
-
-    def __init__(
-        self,
-        model_name='facebook/hubert-large',
-        freeze_encoder=True,
-        output_dim=768
-    ):
-        """
-        Args:
-            model_name: HuBERT模型名称
-            freeze_encoder: 是否冻结编码器
-            output_dim: 输出特征维度
-        """
-        super().__init__()
-
-        self.hubert = HubertModel.from_pretrained(model_name)
-        self.hidden_size = self.hubert.config.hidden_size
-
-        if freeze_encoder:
-            for param in self.hubert.parameters():
-                param.requires_grad = False
-
-        # 投影层
-        self.projection = nn.Linear(self.hidden_size, output_dim)
-        self.output_dim = output_dim
-
-    def forward(self, audio_values, attention_mask=None):
-        """
-        前向传播
-
-        Args:
-            audio_values: 原始音频波形 [batch_size, audio_samples]
-            attention_mask: 注意力掩码
-
-        Returns:
-            audio_features: 音频特征 [batch_size, output_dim]
-        """
-        # 提取HuBERT特征
-        with torch.set_grad_enabled(not self.hubert.encoder.layers[0].requires_grad):
-            outputs = self.hubert(
-                audio_values,
-                attention_mask=attention_mask
-            )
-
-        # 使用最后一层隐藏状态的第一个token（类似[CLS]）
-        # 或者平均池化
-        features = outputs.last_hidden_state  # [batch, seq_len, hidden_size]
-        features = features.mean(dim=1)  # [batch, hidden_size] 平均池化
-
-        # 投影到目标维度
-        audio_features = self.projection(features)  # [batch, output_dim]
-
-        return audio_features
-
-
-def from_pretrained(model_path, model_name='facebook/hubert-large', **kwargs):
-    """
-    加载预训练的HuBERT编码器
-
     Args:
-        model_path: 模型路径（用于兼容性）
-        model_name: HuBERT模型名称
-        **kwargs: 其他参数
+        audio_path: 音频文件路径
+        target_sample_rate: 目标采样率
 
     Returns:
-        model: HuBERT编码器
+        audio: 音频波形numpy数组，如果失败返回None
     """
-    model = HuBERTEncoder(model_name=model_name, **kwargs)
-    return model
+    try:
+        # 使用librosa加载，自动转单声道，重采样到16000Hz
+        audio, sr = librosa.load(audio_path, sr=target_sample_rate, mono=True)
+        return audio
+    except Exception as e:
+        print(f"Error loading {audio_path}: {e}")
+        return None
+
+
+def extract_audio_features(model, feature_extractor, audio_path, device='cuda'):
+    """
+    使用HuBERT模型提取音频特征
+
+    Args:
+        model: HuBERT模型
+        feature_extractor: 特征提取器
+        audio_path: 音频文件路径
+        device: 设备
+
+    Returns:
+        features: 音频特征 (numpy array)，失败返回None
+    """
+    # 加载音频
+    audio = load_audio_librosa(audio_path)
+    if audio is None:
+        return None
+
+    # 使用特征提取器预处理音频
+    try:
+        inputs = feature_extractor(
+            audio,
+            sampling_rate=16000,
+            return_tensors="pt"
+        ).to(device)
+
+        # 提取特征
+        with torch.no_grad():
+            outputs = model(**inputs, output_hidden_states=True)
+            # 使用最后一层隐藏状态
+            features = outputs.last_hidden_state
+
+            # 平均池化到固定维度
+            features = features.mean(dim=1).squeeze(0)
+
+        return features.cpu().numpy()
+    except Exception as e:
+        print(f"Error extracting features from {audio_path}: {e}")
+        return None
+
+
+def extract_and_save_features(audio_dir, output_dir, model_name='facebook/hubert-base', split='train'):
+    """
+    提取音频特征并保存为pickle文件
+
+    Args:
+        audio_dir: 音频文件目录
+        output_dir: 输出目录
+        model_name: HuBERT模型名称
+        split: 数据集划分（train/dev/test）
+    """
+    from transformers import HubertModel, Wav2Vec2FeatureExtractor
+
+    print(f"Loading HuBERT model: {model_name}")
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    print(f"Using device: {device}")
+
+    feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained(model_name)
+    model = HubertModel.from_pretrained(model_name).to(device)
+    model.eval()
+
+    # 创建输出目录
+    os.makedirs(output_dir, exist_ok=True)
+
+    # 获取音频文件列表
+    audio_path = os.path.join(audio_dir, split)
+    audio_files = sorted([f for f in os.listdir(audio_path) if f.endswith('.mp3')])
+
+    print(f"Found {len(audio_files)} audio files in {audio_path}")
+
+    # 提取特征
+    audio_features = []
+    failed_files = []
+
+    for audio_file in tqdm(audio_files, desc=f"Extracting {split} audio features"):
+        audio_file_path = os.path.join(audio_path, audio_file)
+
+        # 提取特征
+        features = extract_audio_features(
+            model, feature_extractor, audio_file_path, device
+        )
+
+        if features is not None:
+            audio_features.append({
+                'audio_file': audio_file,
+                'audio_feature': features
+            })
+        else:
+            failed_files.append(audio_file)
+
+    # 保存为pickle文件
+    output_file = os.path.join(output_dir, f'{split}_audio_features.pkl')
+    with open(output_file, 'wb') as f:
+        pickle.dump(audio_features, f)
+
+    print(f"\nSaved {len(audio_features)} audio features to {output_file}")
+    if failed_files:
+        print(f"Failed to extract {len(failed_files)} files: {failed_files[:5]}...")
+
+    if len(failed_files) > len(audio_files) * 0.1:
+        print(f"\n⚠️  WARNING: {len(failed_files)}/{len(audio_files)} files failed to extract!")
+        print(f"Failed files: {failed_files[:10]}")
+    else:
+        print(f"✅ Success rate: {len(audio_features)}/{len(audio_files)} ({100*len(audio_features)/len(audio_files):.1f}%)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Extract audio features using HuBERT and librosa')
+    parser.add_argument('--audio_dir', type=str,
+                        help='Audio files directory')
+    parser.add_argument('--output_dir', type=str,
+                        help='Output directory for extracted features')
+    parser.add_argument('--model_name', type=str, default='facebook/hubert-base',
+                        help='HuBERT model name')
+    parser.add_argument('--splits', type=str, nargs='+', default=['train', 'dev', 'test'],
+                        help='Dataset splits to process')
+
+    args = parser.parse_args()
+
+    for split in args.splits:
+        print(f"\n{'='*50}")
+        print(f"Processing {split} split")
+        print(f"{'='*50}")
+        extract_and_save_features(
+            audio_dir=args.audio_dir,
+            output_dir=args.output_dir,
+            model_name=args.model_name,
+            split=split
+        )
+
+    print("\n✅ Audio feature extraction completed!")
+
+
+if __name__ == '__main__':
+    main()
