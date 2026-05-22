@@ -30,7 +30,8 @@ pip install -r requirements.txt
 
 ```
 AMCF/
-├── model_trimodal.py              # Tri-modal 
+
+├── model_trimodal.py              # AMCF—modal 
 ├── Audio_encoder/
 │   ├── audio_adapter.py           # ATA module
 │   ├── hubert_encoder.py          # HuBERT audio encoder
@@ -45,7 +46,11 @@ AMCF/
 │   ├── Qformer.py                 # Q-Former
 │   ├── base_model.py
 │   └── __init__.py
+<<<<<<< HEAD
 ├── DQPSA_tri_dataset.py           # Multimodal dataset  (for MASC)
+=======
+├── DQPSA_tri_dataset.py           # Tri-modal dataset (for MASC)
+>>>>>>> 3343a2dd8cf9990f591271f2d5ba9d545b44ef9b
 ├── DQPSA_dataset.py               # Bi-modal dataset (for MATE)
 ├── MASC_finetune_trimodal.py      # MASC training script
 ├── MATE_finetune.py               # MATE training script
